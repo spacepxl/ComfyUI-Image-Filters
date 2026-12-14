@@ -337,6 +337,76 @@ class ImageMatting:
             )
 
 
+class ImageMatteAlpha:
+    @classmethod
+    def INPUT_TYPES(s):
+        return {
+            "required": {
+                "images": ("IMAGE",),
+                "trimap": ("MASK",),
+                "preblur": ("INT", {"default": 8, "min": 0, "max": 256, "step": 1}),
+                "blackpoint": ("FLOAT", {"default": 0.01, "min": 0.0, "max": 0.99, "step": 0.01}),
+                "whitepoint": ("FLOAT", {"default": 0.99, "min": 0.01, "max": 1.0, "step": 0.01}),
+                "max_iterations": ("INT", {"default": 1000, "min": 10, "max": 10000, "step": 10}),
+            },
+        }
+
+    RETURN_TYPES = ("MASK",)
+    RETURN_NAMES = ("matte",)
+    FUNCTION = "alpha_matte"
+    CATEGORY = "Image-Filters/image"
+
+    def alpha_matte(self, images, trimap, preblur, blackpoint, whitepoint, max_iterations):
+        assert images.shape[:3] == trimap.shape[:3], f"{images.shape = } {trimap.shape = }"
+        d = preblur * 2 + 1
+        alpha_out = []
+        
+        for i in range(images.shape[0]):
+            frame_image_np = images[i].cpu().numpy().astype(np.float64)
+            frame_trimap_np = trimap[i].cpu().numpy().astype(np.float64)
+            
+            if preblur > 0:
+                frame_trimap_np = cv2.GaussianBlur(frame_trimap_np, (d, d), 0)
+            frame_trimap_np = fix_trimap(frame_trimap_np, blackpoint, whitepoint)
+            
+            alpha = estimate_alpha_cf(frame_image_np, frame_trimap_np, laplacian_kwargs={"epsilon": 1e-6}, cg_kwargs={"maxiter":max_iterations})
+            alpha_out.append(torch.from_numpy(alpha.astype(np.float32)))
+        
+        return (torch.stack(alpha_out, dim=0),)
+
+
+class ImageMatteFG:
+    @classmethod
+    def INPUT_TYPES(s):
+        return {
+            "required": {
+                "images": ("IMAGE",),
+                "alpha": ("MASK",),
+            },
+        }
+
+    RETURN_TYPES = ("IMAGE", "IMAGE")
+    RETURN_NAMES = ("fg", "bg")
+    FUNCTION = "alpha_matte"
+    CATEGORY = "Image-Filters/image"
+
+    def alpha_matte(self, images, alpha):
+        assert images.shape[:3] == alpha.shape[:3], f"{images.shape = } {alpha.shape = }"
+        fg_out = []
+        bg_out = []
+        
+        for i in range(images.shape[0]):
+            frame_image_np = images[i].cpu().numpy().astype(np.float64)
+            frame_alpha_np = alpha[i].cpu().numpy().astype(np.float64)
+            
+            fg, bg = estimate_foreground_ml(frame_image_np, frame_alpha_np, return_background=True)
+            
+            fg_out.append(torch.from_numpy(fg.astype(np.float32)))
+            bg_out.append(torch.from_numpy(bg.astype(np.float32)))
+        
+        return (torch.stack(fg_out, dim=0), torch.stack(bg_out, dim=0))
+
+
 class BetterFilmGrain:
     @classmethod
     def INPUT_TYPES(s):
@@ -2609,6 +2679,8 @@ COMBINED_MAPPINGS = {
     "ImageConstant":              (ImageConstant,              "Image Constant Color (RGB)"),
     "ImageConstantHSV":           (ImageConstantHSV,           "Image Constant Color (HSV)"),
     "ImageMatting":               (ImageMatting,               "Image Matting"),
+    "ImageMatteAlpha":            (ImageMatteAlpha,            "Image Matte Alpha"),
+    "ImageMatteFG":               (ImageMatteFG,               "Image Matte FG BG"),
     "InpaintConditionApply":      (InpaintConditionApply,      "Inpaint Condition Apply"),
     "InpaintConditionEncode":     (InpaintConditionEncode,     "Inpaint Condition Encode"),
     "InstructPixToPixConditioningAdvanced": (InstructPixToPixConditioningAdvanced, "IP2P Conditioning Advanced"),
